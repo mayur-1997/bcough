@@ -1,0 +1,56 @@
+---
+arch: ai85coughnet
+dataset: cough_detect
+
+layers:
+  - pad: 1
+    operation: Conv2d
+    activate: ReLU
+    out_offset: 0x0000
+    processors: 0x000000000000FFFF
+    data_format: CHW
+
+  - max_pool: 2
+    pool_stride: 2
+    pad: 1
+    operation: Conv2d
+    activate: ReLU
+    out_offset: 0x2000
+    processors: 0x00000000FFFFFFFF
+
+  - max_pool: 2
+    pool_stride: 2
+    pad: 1
+    operation: Conv2d
+    activate: ReLU
+    out_offset: 0x0000
+    processors: 0xFFFFFFFFFFFFFFFF
+
+  - max_pool: 2
+    pool_stride: 2
+    pad: 1
+    operation: Conv2d
+    activate: ReLU
+    out_offset: 0x2000
+    processors: 0x00000000FFFFFFFF
+
+  - max_pool: 2
+    pool_stride: 2
+    pad: 1
+    operation: Conv2d
+    activate: ReLU
+    out_offset: 0x0000
+    processors: 0x00000000FFFFFFFF
+
+  - pad: 1
+    operation: Conv2d
+    activate: ReLU
+    out_offset: 0x2000
+    processors: 0x000000000000FFFF
+
+  - op: mlp
+    flatten: true
+    out_offset: 0x1000
+    output_width: 16
+    processors: 0x000000000000FFFF
+    activate: None

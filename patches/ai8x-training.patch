@@ -1,0 +1,375 @@
+diff --git a/parsecmd.py b/parsecmd.py
+index 93b45a1..48edbae 100644
+--- a/parsecmd.py
++++ b/parsecmd.py
+@@ -133,6 +133,17 @@ def get_parser(model_names, dataset_names):
+ 
+     parser.add_argument('-e', '--evaluate', dest='evaluate', action='store_true',
+                         help='evaluate model on test set')
++
++     # ------------------------------------------------------------
++     # Dump per-file predictions (for fine→coarse / analysis)
++     # ------------------------------------------------------------
++    parser.add_argument('--dump-preds', action='store_true',
++                         help='Dump per-file predictions CSV during --evaluate/validate')
++    parser.add_argument('--dump-dir', default='',
++                         help='Directory to save prediction CSVs (default: logdir/eval_dump)')
++    parser.add_argument('--dump-tag', default='',
++                         help='Tag appended to dumped CSV filenames (e.g., q8 or float)')
++
+     mgroup = parser.add_mutually_exclusive_group()
+     mgroup.add_argument('--save-sample', dest='generate_sample', type=int,
+                         help='save the sample at given index as NumPy sample data')
+diff --git a/policies/schedule.yaml b/policies/schedule.yaml
+index 61e402a..93f0bd9 100644
+--- a/policies/schedule.yaml
++++ b/policies/schedule.yaml
+@@ -1,13 +1,15 @@
+----
+ lr_schedulers:
+   training_lr:
+     class: MultiStepLR
+-    milestones: [100, 140, 170]
+-    gamma: 0.1
++    #milestones: [120, 160, 190]
++    # milestones: [20, 40, 60, 80]  # for cough detection
++    milestones: [30,60]  # for general training
++    # milestones: [100, 150]  # for general training
++    gamma: 0.2
+ 
+ policies:
+   - lr_scheduler:
+       instance_name: training_lr
+     starting_epoch: 0
+-    ending_epoch: 200
++    ending_epoch: 75
+     frequency: 1
+diff --git a/train.py b/train.py
+index 21514df..5d84fbb 100755
+--- a/train.py
++++ b/train.py
+@@ -46,6 +46,10 @@ train():
+         optimizer.step()
+         compression_scheduler.on_minibatch_end(epoch)
+ """
++#add by MS
++import csv
++import pandas as pd
++#Add by MS
+ 
+ import copy
+ import fnmatch
+@@ -129,6 +133,132 @@ weight_stddev = None
+ weight_mean = None
+ 
+ 
++# Add by MS Bcough
++# ============================================================
++# Dump-preds helpers (fine -> coarse analysis) for 2-class:
++#   cough / non_cough
++# ============================================================
++
++FINE_LABELS = [
++    "speech", "cough", "sneeze", "throat_clear", "rubbing", "arm_move",
++    "nonverbal", "researcher", "anomaly", "other"
++]
++
++LABEL_RE = re.compile(
++    r"^(?:ac|bc)_[pP]\d+[sS]\d+_(?P<label>[A-Za-z]+(?:[ _-][A-Za-z]+)*)_",
++    re.IGNORECASE
++)
++
++# Map fine -> coarse (2-class)
++# cough -> cough
++# everything else -> non_cough
++def fine_to_coarse(fine: str) -> str:
++    fine = (fine or "").lower()
++    if fine == "cough":
++        return "cough"
++    return "non_cough"
++
++
++def canon_label(lbl: str) -> str:
++    x = (lbl or "").strip().lower()
++    x = x.replace("-", "_").replace(" ", "_")
++    x = re.sub(r"_+", "_", x)
++
++    if ("throat" in x and "clear" in x):
++        return "throat_clear"
++
++    if x in ("armmoving", "arm_moving", "arm_movement", "armmovement"):
++        return "arm_move"
++    if ("arm" in x and ("move" in x or "moving" in x or "movement" in x)):
++        return "arm_move"
++
++    if x in ("rsearcher", "reseacher", "reasearcher", "researcher_voice"):
++        return "researcher"
++
++    if x in ("rub",):
++        return "rubbing"
++
++    if x in ("anomly", "sensor_noise", "sensornoise"):
++        return "anomaly"
++
++    return x
++
++
++def infer_fine_label_from_path(path_str: str) -> str:
++    if not path_str:
++        return "unknown"
++
++    s = path_str.replace("\\", "/")
++    base = os.path.basename(s)
++
++    # Parse from filename first
++    m = LABEL_RE.match(base)
++    if m:
++        lab = canon_label(m.group("label"))
++        if lab in FINE_LABELS:
++            return lab
++
++    # Fallback: filename token scan
++    b = canon_label(base)
++    for lab in FINE_LABELS:
++        if f"_{lab}_" in b:
++            return lab
++
++    # Last fallback: folder names
++    s_low = s.lower()
++    for lab in ["arm_move", "rubbing", "researcher", "throat_clear", "sneeze", "cough", "speech"]:
++        if f"/{lab}/" in s_low:
++            return lab
++
++    return "unknown"
++
++
++def ensure_dir(p: str):
++    if p and not os.path.exists(p):
++        os.makedirs(p, exist_ok=True)
++
++
++def compute_metrics_from_confusion(conf_mat, labels):
++    """
++    conf_mat: np.array shape (C,C) with rows=true, cols=pred
++    Returns overall + per-class precision/recall/f1 + macro_f1 + balanced_acc
++    """
++    import numpy as np
++
++    eps = 1e-12
++
++    tp = np.diag(conf_mat).astype(float)
++    fp = np.sum(conf_mat, axis=0) - tp
++    fn = np.sum(conf_mat, axis=1) - tp
++
++    precision = tp / (tp + fp + eps)
++    recall = tp / (tp + fn + eps)
++    f1 = 2 * precision * recall / (precision + recall + eps)
++
++    acc = tp.sum() / (conf_mat.sum() + eps)
++    macro_f1 = float(np.mean(f1))
++    balanced_acc = float(np.mean(recall))
++
++    out = {
++        "Accuracy": float(acc),
++        "MacroF1": float(macro_f1),
++        "BalancedAcc": float(balanced_acc),
++    }
++
++    for i, lab in enumerate(labels):
++        out[f"P_{lab}"] = float(precision[i])
++        out[f"R_{lab}"] = float(recall[i])
++        out[f"F1_{lab}"] = float(f1[i])
++        out[f"Support_{lab}"] = int(np.sum(conf_mat[i, :]))
++
++    return out
++# Add by MS Bcough
++
++
++
++
++
++
+ def main():
+     """main"""
+     script_dir = os.path.dirname(__file__)
+@@ -181,6 +311,7 @@ def main():
+     # Parse arguments
+     args = parsecmd.get_parser(model_names, dataset_names).parse_args()
+     args.local_world_size = local_world_size
++    args.local_rank = local_rank
+ 
+     if local_rank <= 0:  # not DistributedDataParallel or rank 0
+         msglogger = apputils.config_pylogger(os.path.join(script_dir, 'logging.conf'), args.name,
+@@ -896,10 +1027,29 @@ def train(train_loader, model, criterion, optimizer, epoch,
+     model.train()
+     acc_stats = []
+     end = time.time()
+-    for train_step, (inputs, target_temp) in enumerate(train_loader):
++    # for train_step, (inputs, target_temp) in enumerate(train_loader):              -->remove by ms  
++    # BCough: batches may carry file paths (inputs, target, paths)
++
++    for train_step, batch in enumerate(train_loader):
+         # Measure data loading time
+         data_time.add(time.time() - end)
+ 
++        if args.obj_detection:
++            inputs, target_temp = batch
++            paths = None
++        else:
++            # classification/regression: batch can be (inputs, target) or (inputs, target, paths)
++            if isinstance(batch, (list, tuple)) and len(batch) == 3:
++                inputs, target_temp, paths = batch
++            else:
++                inputs, target_temp = batch
++                paths = None
++
++    # BCough: end
++
++        # Measure data loading time
++        # data_time.add(time.time() - end) 
++
+         if args.obj_detection:
+             inputs = inputs.to(args.device)
+             target = tuple()
+@@ -1148,6 +1298,16 @@ def _validate(data_loader, model, criterion, loggers, args, epoch=-1, tflogger=N
+     class_preds = []
+     sample_saved = False  # Track if --save-sample has been done for this validation step
+ 
++    #Added by MS
++
++    # ---- dump buffers (only used when args.dump_preds) ----
++    # ---- dump buffers (only used when args.dump_preds) ----
++    dump_rows = []
++    dump_conf = None
++    if args.dump_preds and (not args.obj_detection) and (not args.regression):
++        dump_conf = tnt.ConfusionMeter(args.num_classes)
++    #Added by MS
++
+     # Get object detection params
+     obj_detection_params = parse_obj_detection_yaml.parse(args.obj_detection_params) \
+         if args.obj_detection_params else None
+@@ -1157,7 +1317,17 @@ def _validate(data_loader, model, criterion, loggers, args, epoch=-1, tflogger=N
+     with torch.no_grad():
+         m = model.module if isinstance(model, DistributedDataParallel) else model
+ 
+-        for validation_step, (inputs, target_temp) in enumerate(data_loader):
++        # for validation_step, (inputs, target_temp) in enumerate(data_loader):    --> remove my MS
++        # Added by MS
++        for validation_step, batch in enumerate(data_loader):
++            # Unpack batch: either (x, y) or (x, y, paths)
++            if isinstance(batch, (list, tuple)) and len(batch) == 3:
++                inputs, target_temp, paths = batch
++            else:
++                inputs, target_temp = batch
++                paths = None
++
++        # Added by MS
+             if args.obj_detection:
+                 if not object_detection_utils.check_target_exists(target_temp):
+                     msglogger.info('No target in batch. Ep: %d, '
+@@ -1257,6 +1427,29 @@ def _validate(data_loader, model, criterion, loggers, args, epoch=-1, tflogger=N
+                                 args.dataset, False, args.slice_sample)
+                 sample_saved = True
+ 
++            #added by MS
++
++            if args.dump_preds and (not args.obj_detection) and (not args.regression):
++                probs = torch.softmax(output, dim=1)
++                pred = torch.argmax(probs, dim=1)
++
++                assert dump_conf is not None
++                dump_conf.add(output.data, target)
++
++                if paths is None:
++                    paths_iter = [""] * inputs.size(0)
++                else:
++                    paths_iter = list(paths)
++
++                for pth, yt, yp, pr in zip(paths_iter,
++                                        target.cpu().tolist(),
++                                        pred.cpu().tolist(),
++                                        probs.cpu().tolist()):
++                    dump_rows.append([pth, yt, yp] + pr)
++
++            #added by MS
++
++
+             # compute loss
+             loss = criterion(output, target)
+             if args.kd_relationbased:
+@@ -1384,6 +1577,75 @@ def _validate(data_loader, model, criterion, loggers, args, epoch=-1, tflogger=N
+             cf = nnplot.confusion_matrix(confusion.value(), args.labels)
+             tflogger.tblogger.writer.add_image('Validation/ConfusionMatrix', cf, epoch,
+                                                dataformats='HWC')
++
++
++    #add by MS Bcough
++
++    # ============================
++    # SAVE DUMPS (add by MS) - 2 class
++    # ============================
++    if getattr(args, "dump_preds", False) and (not args.obj_detection) and (not args.regression):
++        if not hasattr(args, "local_rank") or args.local_rank <= 0:
++            dump_dir = args.dump_dir if getattr(args, "dump_dir", "") else os.path.join(msglogger.logdir, "eval_dump")
++            ensure_dir(dump_dir)
++
++            tag = getattr(args, "dump_tag", "")
++            tag = f"_{tag}" if tag else ""
++
++            # raw prediction dump
++            prob_cols = [f"p_{c}" for c in args.labels]
++            cols = ["path", "y_true", "y_pred"] + prob_cols
++            df = pd.DataFrame(dump_rows, columns=cols)
++            df.to_csv(os.path.join(dump_dir, f"preds{tag}.csv"), index=False)
++
++            # native model confusion
++            conf = np.array(dump_conf.value())
++            conf_df = pd.DataFrame(conf, index=args.labels, columns=args.labels)
++            conf_df.to_csv(os.path.join(dump_dir, f"confusion{tag}.csv"))
++
++            # fine -> coarse truth
++            df["fine_true"] = df["path"].apply(
++                lambda x: infer_fine_label_from_path(x) if isinstance(x, str) else "unknown")
++
++            df["coarse_true"] = df["fine_true"].apply(fine_to_coarse)
++
++            # predicted class name from model index
++            df["coarse_pred"] = df["y_pred"].apply(
++                lambda i: args.labels[int(i)] if int(i) < len(args.labels) else "unk"
++            )
++
++            # 2-class coarse confusion
++            coarse_labels = ["cough", "non_cough"]
++            coarse_conf = pd.crosstab(df["coarse_true"], df["coarse_pred"], dropna=False)
++            coarse_conf = coarse_conf.reindex(index=coarse_labels, columns=coarse_labels, fill_value=0)
++            coarse_conf.to_csv(os.path.join(dump_dir, f"coarse_confusion{tag}.csv"))
++
++            # 2-class coarse metrics
++            metrics = compute_metrics_from_confusion(coarse_conf.to_numpy(), coarse_labels)
++            pd.DataFrame([metrics]).to_csv(
++                os.path.join(dump_dir, f"coarse_metrics{tag}.csv"),
++                index=False
++            )
++
++            # fine label -> predicted coarse class
++            ftc = df.groupby(["fine_true", "coarse_pred"]).size().reset_index(name="count")
++            ftc.to_csv(os.path.join(dump_dir, f"fine_to_coarse{tag}.csv"), index=False)
++
++            # optional per-fine-label accuracy table
++            fine_summary = (
++                df.groupby("fine_true")
++                  .apply(lambda g: pd.Series({
++                      "count": len(g),
++                      "acc_vs_coarse_true": float((g["coarse_true"] == g["coarse_pred"]).mean())
++                  }))
++                  .reset_index()
++            )
++            fine_summary.to_csv(os.path.join(dump_dir, f"fine_summary{tag}.csv"), index=False)
++
++            msglogger.info("Dumped predictions to: %s", dump_dir)
++
++ #add by MS Bcough
++
+     return classerr.value(1), classerr.value(min(args.num_classes, 5)), \
+         losses[OBJECTIVE_LOSS_KEY].mean, 0
+ 

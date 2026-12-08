@@ -1,0 +1,41 @@
+diff --git a/izer/apbaccess.py b/izer/apbaccess.py
+index 3326d2a..329d571 100644
+--- a/izer/apbaccess.py
++++ b/izer/apbaccess.py
+@@ -219,7 +219,7 @@ class APB():
+                     else:
+                         for k in val:
+                             for i in range(9):
+-                                u = (u << 8) & 0xffffffff
++                                u = (u << 8) & 0xff
+                                 u |= k[i] & 0xff
+                                 count += 1
+                                 if count == 4:
+diff --git a/izer/quantize.py b/izer/quantize.py
+index 9b2c561..d5c1536 100644
+--- a/izer/quantize.py
++++ b/izer/quantize.py
+@@ -35,6 +35,9 @@ def convert_checkpoint(input_file, output_file, arguments):
+     """
+     Convert checkpoint file or dump parameters for C code
+     """
++
++    distribution_factor = 1.0  # ✅ default fallback for PTQ models (prevents crash)
++
+     # Load configuration file
+     if arguments.config_file:
+         _, _, params = yamlcfg.parse(arguments.config_file)
+diff --git a/izer/toplevel.py b/izer/toplevel.py
+index e75fa4e..9b4035a 100644
+--- a/izer/toplevel.py
++++ b/izer/toplevel.py
+@@ -948,7 +948,8 @@ def c_define(
+         if size == 8:
+             memfile.write(f'{prefix}{e:{formatting}}')
+         else:
+-            memfile.write(f'{prefix}{e & 0xffffffff:{formatting}}')
++            # memfile.write(f'{prefix}{e & 0xffffffff:{formatting}}')
++            memfile.write(f'{prefix}{e & 0xff:{formatting}}')
+         if i + 1 < len(array):
+             memfile.write(', ')
+             if (i + 1) % columns == 0:

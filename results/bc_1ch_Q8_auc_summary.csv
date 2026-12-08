@@ -1,0 +1,2 @@
+variant,tag,AUC_mean,AUC_std,n,AUC_report
+bc_1ch,q8,0.8945861,0.03471706464201572,20,0.8946 ± 0.0347  (n=20)

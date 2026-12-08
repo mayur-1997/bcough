@@ -1,0 +1,2 @@
+ai8x-training  41459c4b9d55932b6cf03aabdb8b4c0e060d500f
+ai8x-synthesis 6e7a7841a62ca117a6b732199fb77e7b35c7bc59

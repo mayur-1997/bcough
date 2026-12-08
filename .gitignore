@@ -1,0 +1,26 @@
+# Participant data never goes in this repo
+data/
+*.wav
+*.npy
+*.npz
+preds_*.csv
+
+# IDE / build / debug files
+.vscode/
+.cproject
+.project
+*.launch
+flash.log
+build/
+*.elf
+*.bin
+*.map
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# OS
+.DS_Store
+Thumbs.db

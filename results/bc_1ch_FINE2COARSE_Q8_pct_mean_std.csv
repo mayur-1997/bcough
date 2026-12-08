@@ -1,0 +1,8 @@
+fine_true,cough,non_cough
+arm_move,10.8 ± 10.1,89.2 ± 10.1
+cough,78.8 ± 10.7,21.2 ± 10.7
+researcher,6.8 ± 6.6,93.2 ± 6.6
+rubbing,4.8 ± 5.6,95.2 ± 5.6
+sneeze,51.6 ± 24.3,48.4 ± 24.3
+speech,3.2 ± 3.3,96.8 ± 3.3
+throat_clear,73.8 ± 16.0,26.2 ± 16.0
