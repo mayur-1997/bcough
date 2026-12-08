@@ -4,6 +4,20 @@ Code, trained models and results for **BCough**, a chest-worn cough detector tha
 
 > Paper: M. Sanap, J. de la Viesca, A. Shah, S. Dalal, E. Lobaton. *BCough: Design and Evaluation of a Bone-Conduction Embedded AI Platform for On-Device Cough Detection.* **MDPI Electronics**, 2026.
 
+![BCough system overview](docs/bcough_overview.png)
+
+## How it works
+
+The figure shows the full BCough pipeline, from data collection to on-device inference.
+
+**(a) Wearable sensing.** A custom chest-worn platform records two audio channels at the same time: a **bone-conduction (BC)** sensor in contact with the chest, which picks up vibrations travelling through the body, and a conventional **air-conduction (AC)** microphone. The two waveforms in the figure show the difference: the BC signal keeps the cough while staying much quieter to sounds in the room, so it is far less sensitive to background noise and to other people talking.
+
+**(b) Everyday recording conditions.** Participants were recorded in four situations that mimic daily life: **sitting**, **walking**, **sitting while chatting** and **walking while chatting**. In each one they produced intermittent coughs along with common look-alike sounds and noise sources, such as sneezing, throat clearing, clothing rubbing and arm movement. A trained annotator labeled every segment as **cough** or **non-cough**.
+
+**(c) Model development and evaluation.** For each leave-one-subject-out fold, the pipeline in [`training/`](training/) **trains** CoughNet on the remaining participants, **quantizes** it to 8-bit integers for the MAX78000, **evaluates** both the float and INT8 models on the held-out participant, and **summarizes** the results across folds and seeds into the tables in [`results/`](results/).
+
+**(d) On-device deployment and inference.** The quantized tiny CNN is converted to C with ai8x-synthesis and runs on the **MAX78000's CNN accelerator**. The system is reported on detection quality (macro-F1, balanced accuracy, precision, recall, F1 and AUC), on **BC vs. AC** sensing, and on the embedded cost: **memory** (90 KB of 128 KB RAM) and **latency** (15–16 ms per inference).
+
 ---
 
 ## Results
@@ -40,6 +54,7 @@ UPSTREAM_COMMITS.txt exact ai8x-training / ai8x-synthesis commits the patches ap
 checkpoints/         20 INT8 checkpoints: 5 LOSO folds × 4 seeds
 evaluation/          AUC computation from per-file predictions
 results/             per-fold and per-seed metrics, float vs. INT8, AUC
+docs/                system overview figure
 firmware/
   realtime_freertos/   real-time detector: capture → features → CNN on FreeRTOS, with BLE
   cnn_inference/       on-board CNN check: known input → expected output
